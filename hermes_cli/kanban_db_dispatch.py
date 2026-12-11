@@ -1270,7 +1270,11 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list) -> list[str]
                 event_payload_extra={"pid": pid, "claimer": claimer, "terminal_provider": True},
             )
         else:
-            is_systemic = fp_counts.get(_error_fingerprint(error_text), 0) >= 3
+            # t_7ced4ce7 (ordem do RT 11/12/2026): a queda coletiva por restart/OOM do gateway gera o
+            # MESMO erro em varios cartoes; isso nao e defeito do cartao e nao pode trava-lo (sticky,
+            # limite 1). Erros de admissao/interrupcao do owner seguem o failure_limit normal.
+            is_systemic = (fp_counts.get(_error_fingerprint(error_text), 0) >= 3
+                           and not _is_collective_outage_error(error_text))
             extra = {"pid": pid, "claimer": claimer}
             if is_systemic:
                 # Trips at 1, below any ``failure_limit``: hold it for an operator.
@@ -1287,6 +1291,19 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list) -> list[str]
         if tripped:
             auto_blocked.append(tid)
     return auto_blocked
+
+
+_COLLECTIVE_OUTAGE_MARKERS = (
+    "owner admission settled", "operation interrupted", "service_identity_unverified",
+    "gateway inaccessible", "exited with code 130", "sigterm", "out of memory",
+)
+
+
+def _is_collective_outage_error(error_text: str) -> bool:
+    """True when the crash text names a host/gateway outage rather than a card defect."""
+    low = (error_text or "").lower()
+    return any(m in low for m in _COLLECTIVE_OUTAGE_MARKERS)
+
 
 
 def detect_crashed_workers(conn: sqlite3.Connection, board: Optional[str] = None) -> list[str]:
