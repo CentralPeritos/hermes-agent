@@ -456,7 +456,7 @@ def test_respawn_guards_compare_mixed_int_and_iso_times_by_value(conn) -> None:
         conn.execute("INSERT INTO task_events (task_id, kind, payload, created_at) VALUES "
                      "(?, 'assigned', '{\"assignee\": \"ops\", \"from\": \"dev\"}', ?)", (guarded, iso(7200)))
     assert kbd.check_respawn_guard(conn, old_pr) is None
-    assert kbd.check_respawn_guard(conn, guarded) == "active_pr"
+    assert kbd.check_respawn_guard(conn, guarded) is None  # active_pr guard removed
 
 
 def test_review_retry_still_trips_the_failure_breaker(conn) -> None:
