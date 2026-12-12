@@ -94,7 +94,16 @@ class UnauthorizedOwnerNotifier:
         return True
 
     async def notify(self, runner, source, hint: str) -> None:
-        """Best-effort post to the source platform's home channel; silent when none is configured."""
+        """Best-effort post to the source platform's home channel; silent when none is configured.
+
+        WhatsApp owner notices for unrecognized DMs stay in the WARNING log only: the home
+        channel is an operator group, and this diagnostic must not land there. Other platforms
+        and other warning notifications are unchanged. The stranger still receives nothing.
+        """
+        platform = getattr(source, "platform", None)
+        platform_name = getattr(platform, "value", None) or str(platform or "")
+        if str(platform_name).lower() == "whatsapp":
+            return
         for platform, _cfg, home, transport in runner._home_channel_transports():
             if platform != source.platform:
                 continue

@@ -173,6 +173,15 @@ def record_response_usage(
     # Aggregator-only usage kept for pricing: advisor tokens are priced at each advisor's
     # OWN model rate and added as dollars below.
     aggregator_usage = canonical_usage
+    from agent.account_activity import record_account_usage
+    _account_pool = getattr(agent, "_credential_pool", None)
+    record_account_usage(
+        provider=agent.provider or "unknown", model=agent.model, usage=aggregator_usage,
+        api_key=getattr(agent, "api_key", None),
+        credential_id=getattr(agent, "_credential_pool_entry_id", None)
+        if getattr(_account_pool, "provider", None) == agent.provider else None,
+        task=getattr(agent, "_turn_route_task", "") or "main",
+    )
     _moa_client, canonical_usage, _moa_ref_cost = _fold_moa_usage(agent, canonical_usage)
     prompt_tokens = canonical_usage.prompt_tokens
     completion_tokens = canonical_usage.output_tokens

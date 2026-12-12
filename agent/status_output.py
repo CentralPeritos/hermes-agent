@@ -259,6 +259,16 @@ class StatusOutputMixin:
         if buf:
             buf.clear()
 
+    def _emit_fallback_progress(self, message: str, *, wait: bool = False) -> None:
+        """Show automatic switch progress except on WhatsApp; never gate terminal errors."""
+        platform = getattr(self, "_notification_platform", getattr(self, "platform", None))
+        if getattr(platform, "value", platform) == "whatsapp":
+            return
+        if wait:
+            self._emit_diagnostic_wait(message)
+        else:
+            self._emit_diagnostic_status(message)
+
     def _emit_pending_fallback_notice(self) -> None:
         """Surface a fallback switch decided before the turn (the primary's credentials failed while the
         agent was built) at turn start, before the fallback answers. In-turn switches announce themselves
@@ -268,6 +278,11 @@ class StatusOutputMixin:
             return
         # Clear before emitting so a (swallowed) callback error can't leave a stale re-emit.
         self._pending_fallback_notice = None
+        # WhatsApp receives the answer, not an automatic provider/model switch bubble.
+        # The switch remains in backend logs and the terminal-failure trace below is untouched.
+        platform = getattr(self, "_notification_platform", getattr(self, "platform", None))
+        if getattr(platform, "value", platform) == "whatsapp":
+            return
         from agent.fallback_notice import announce_fallback_switch
         for item in notice if isinstance(notice, list) else [notice]:
             announce_fallback_switch(self, item)

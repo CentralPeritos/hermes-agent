@@ -527,6 +527,12 @@ KANBAN_CREATE_SCHEMA = _schema(
                 "the profile's provider and will fail if it belongs "
                 "to a different one. Requires 'model'."
         )),
+        "reasoning_effort": _prop("string", (
+                "Reasoning depth for the dispatched worker, independent "
+                "of 'model'. One of none/minimal/low/medium/high/xhigh/max/ultra "
+                "(as accepted by the runtime). Omit to use the assignee "
+                "profile's own effort."
+        )),
     },
     ["title", "assignee"],
 )

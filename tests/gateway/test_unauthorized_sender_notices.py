@@ -6,12 +6,12 @@ import logging
 
 import pytest
 
-from gateway.config import HomeChannel, Platform
+from gateway.config import HomeChannel, Platform, PlatformConfig
 from gateway.pairing import PairingStore
 from gateway.run import GatewayRunner
 from gateway.run_inbound_unauthorized import pairing_code_reply, unauthorized_owner_hint
 from gateway.session import SessionSource
-from tests.gateway.restart_test_helpers import make_restart_runner
+from tests.gateway.restart_test_helpers import RestartTestAdapter, make_restart_runner
 
 
 
@@ -53,6 +53,42 @@ def test_owner_hint_neutralizes_hostile_display_name():
     assert "@everyone" not in hint and "<@" not in hint and "](http" not in hint and "`hermes pairing approve telegram 1234`" not in hint
     assert "(777)" in hint  # the ID the owner acts on survives
     assert "Eve" in hint
+
+
+@pytest.mark.asyncio
+async def test_ignored_whatsapp_dm_logs_but_does_not_notify_home(tmp_path, monkeypatch, caplog):
+    """Unrecognized WhatsApp DMs stay ignored; owner group is not posted."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    runner, adapter = make_restart_runner()
+    runner.pairing_store = PairingStore()
+    runner.pairing_stores = {}
+    wa_adapter = RestartTestAdapter()
+    wa_adapter.platform = Platform.WHATSAPP
+    runner.config.platforms[Platform.WHATSAPP] = PlatformConfig(enabled=True, token="***")
+    runner.config.platforms[Platform.WHATSAPP].home_channel = HomeChannel(
+        platform=Platform.WHATSAPP, chat_id="wa-home-group", name="Ops")
+    runner.adapters[Platform.WHATSAPP] = wa_adapter
+    runner._home_channel_transports = GatewayRunner._home_channel_transports.__get__(runner, GatewayRunner)
+    runner._send_home_channel_message = GatewayRunner._send_home_channel_message.__get__(runner, GatewayRunner)
+    runner._hm_report_ignored_dm = GatewayRunner._hm_report_ignored_dm.__get__(runner, GatewayRunner)
+    stranger = SessionSource(
+        platform=Platform.WHATSAPP, chat_id="wa-dm-999", user_id="999",
+        user_name="Stranger", chat_type="dm",
+    )
+
+    with caplog.at_level(logging.WARNING, logger="gateway.run"):
+        await runner._hm_report_ignored_dm(stranger)
+        await runner._hm_report_ignored_dm(stranger)
+
+    wa_chats = [chat_id for chat_id, _msg, _meta in wa_adapter.sent_calls]
+    tg_chats = [chat_id for chat_id, _msg, _meta in adapter.sent_calls]
+    assert "wa-dm-999" not in wa_chats
+    assert "wa-home-group" not in wa_chats
+    assert wa_chats == []
+    assert tg_chats == []
+    assert any("Unauthorized user (ignored)" in r.getMessage() for r in caplog.records)
+    assert any("WHATSAPP_ALLOWED_USERS" in r.getMessage() for r in caplog.records)
+    assert runner.pairing_store.list_pending("whatsapp") == []
 
 
 def test_owner_notifier_seen_set_is_bounded():

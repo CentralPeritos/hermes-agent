@@ -284,7 +284,7 @@ def _content_filter_fallback(st: _Trunc, _retry: TurnRetryState) -> Optional[Tru
         f"{agent.log_prefix}🛡️  Content filter terminated stream — activating fallback provider...",
         force=True, diagnostic=True,
     )
-    agent._emit_diagnostic_status("Content filter terminated stream; switching to fallback...")
+    agent._emit_fallback_progress("Content filter terminated stream; switching to fallback...")
     if agent._try_activate_fallback(reason=FailoverReason.content_policy_blocked):
         logger.warning("%sContent filter terminated the stream — switched to fallback", agent.log_prefix)
         # Roll partial content back to the last clean turn so the fallback gets a
@@ -681,7 +681,7 @@ def continue_codex_incomplete(
                     f"{agent.log_prefix}↻ Codex reasoning-only stall after {streak} attempts — "
                     f"switching to fallback {agent.model} ({agent.provider})", diagnostic=True,
                 )
-            agent._emit_diagnostic_wait("↻ model stuck on internal reasoning — switching to fallback provider")
+            agent._emit_fallback_progress("↻ model stuck on internal reasoning — switching to fallback provider", wait=True)
             agent._session_messages = messages
             return CODEX_FALLBACK_ACTIVATED
         # No fallback left: fall through to the terminal sentinel.

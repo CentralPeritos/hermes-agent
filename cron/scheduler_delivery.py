@@ -1887,6 +1887,18 @@ def _deliver_result(
     # response text reaches delivery unscanned — so a job that surfaced a credential (echoed a
     # failing curl with an API key, summarised a config file) sent it verbatim to the chat.
     cleaned_delivery_content = _redact_cron_payload(cleaned_delivery_content, "delivery content")
+    whatsapp_text = cleaned_delivery_content
+    whatsapp_mirror_text = None
+    notice = job.get("_fallback_notice_for_delivery")
+    if notice and content.startswith(notice + "\n\n"):
+        # Only the runtime's own per-fire banner is removed, not agent prose that
+        # happens to mention a provider. Keep the complete report in run artifacts.
+        unwrapped = content[len(notice) + 2:]
+        whatsapp_delivery = delivery_content.replace(content, unwrapped, 1)
+        _, whatsapp_cleaned = BasePlatformAdapter.extract_media(whatsapp_delivery)
+        whatsapp_text = _redact_cron_payload(whatsapp_cleaned, "delivery content")
+        _, whatsapp_mirror_text = BasePlatformAdapter.extract_media(unwrapped)
+        whatsapp_mirror_text = _redact_cron_payload((whatsapp_mirror_text or "").strip(), "mirror payload")
     requested_media = len(media_files)
     media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files)
     # Policy-dropped attachments will never be sent on ANY lane — record them in run status.
@@ -1961,19 +1973,23 @@ def _deliver_result(
             reached += not local_error
             continue
 
+        target_is_whatsapp = target["platform"] == "whatsapp"
+        target_text = whatsapp_text if target_is_whatsapp else cleaned_delivery_content
+        target_mirror = (whatsapp_mirror_text if target_is_whatsapp and whatsapp_mirror_text is not None
+                         else mirror_text)
         t = _prepare_target_delivery(
             job, target, adapters=adapters, loop=loop, config=config,
             notify_delivery=notify_delivery,
-            mirror_enabled=mirror_enabled, mirror_text=mirror_text, delivery_errors=delivery_errors)
+            mirror_enabled=mirror_enabled, mirror_text=target_mirror, delivery_errors=delivery_errors)
         if t is None:
             continue
         t.force_document = "[[as_document]]" in content  # the job output, never the wrapped job name
         t.run_session_id = None if for_failure else job.get("_run_session_id")  # a notice is not the run's text
         target_errors: list = []
         delivered = t.live_adapter_ready and _deliver_via_live_adapter(
-            t, cleaned_delivery_content, media_files, target_errors=target_errors,
+            t, target_text, media_files, target_errors=target_errors,
             delivery_errors=delivery_errors, unverified_targets=unverified_targets)
-        reached += bool(delivered or _deliver_standalone(t, cleaned_delivery_content, media_files, target_errors, delivery_errors))
+        reached += bool(delivered or _deliver_standalone(t, target_text, media_files, target_errors, delivery_errors))
 
     # Filter-time drops apply to every target; report them once. A run whose every target was
     # suppressed sent nothing, so there is no drop to report.

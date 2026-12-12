@@ -257,6 +257,10 @@ def run_with_aux_hooks(
         finish_aux_call_hooks(hooks, response, normalized=normalized(response))
     else:
         finish_aux_call_hooks(hooks, response=response)
+    if not streaming:
+        from agent.account_activity import record_auxiliary_response
+        record_auxiliary_response(response, client, provider=provider, model=model,
+                                  api_mode=api_mode, task=aux_task)
     return response
 
 
@@ -273,6 +277,9 @@ async def arun_with_aux_hooks(
         finish_aux_call_hooks(hooks, error=exc)
         raise
     finish_aux_call_hooks(hooks, response=response)
+    from agent.account_activity import record_auxiliary_response
+    record_auxiliary_response(response, client, provider=provider, model=model,
+                              api_mode=api_mode, task=aux_task)
     return response
 
 

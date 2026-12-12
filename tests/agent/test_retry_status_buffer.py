@@ -183,6 +183,40 @@ def test_pending_fallback_notice_continues_after_callback_error():
 
 
 
+def test_whatsapp_switch_is_silent_but_terminal_trace_survives():
+    agent = _make_bare_agent()
+    agent._notification_platform = "whatsapp"
+    emitted = []
+    agent._emit_status = emitted.append
+    agent._pending_fallback_notice = ["provider A → B", "provider B → C"]
+    agent._buffer_diagnostic_status("provider A failed; tried B")
+    agent._emit_pending_fallback_notice()
+    agent._emit_fallback_progress("switching to fallback")
+    agent._emit_fallback_progress("switching to fallback", wait=True)
+    assert emitted == []
+    assert agent._pending_fallback_notice is None
+    assert agent._retry_status_buffer  # tracing remains for terminal failure
+    agent._flush_status_buffer()
+    assert emitted == ["provider A failed; tried B"]
+    agent._emit_warning = lambda msg: emitted.append(msg)
+    agent._emit_warning("terminal watchdog failure")
+    assert emitted[-1] == "terminal watchdog failure"
+
+
+def test_other_platform_keeps_fallback_progress():
+    agent = _make_bare_agent()
+    agent._notification_platform = "slack"
+    emitted = []
+    agent._emit_status = emitted.append
+    agent._emit_status_kind = lambda kind, msg, **kw: emitted.append(msg)
+    agent._emit_wait_notice = emitted.append
+    agent._pending_fallback_notice = "provider A → B"
+    agent._emit_pending_fallback_notice()
+    agent._emit_fallback_progress("switching")
+    agent._emit_fallback_progress("waiting", wait=True)
+    assert emitted == ["provider A → B", "switching", "waiting"]
+
+
 def test_flush_discards_pending_fallback_notice():
     """On terminal failure the flushed buffer already carries the switch line,
     so the one-shot notice is discarded to avoid a stale duplicate later."""

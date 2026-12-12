@@ -125,6 +125,17 @@ async def get_usage_analytics(
         return await asyncio.to_thread(_get_usage_analytics, days, profile)
 
 
+@router.get("/api/analytics/accounts")
+async def get_accounts_analytics(days: int = Query(30, ge=1, le=365), profile: Optional[str] = None):
+    """Fast account monitor, independent of the full conversation-history scan."""
+    def build():
+        from hermes_cli.account_monitor import build_account_monitor
+        from hermes_cli.web_server_profiles import _config_profile_scope
+        with _config_profile_scope(profile):
+            return build_account_monitor(days)
+    return await asyncio.to_thread(build)
+
+
 _USAGE_KEYS = (
     "input_tokens", "output_tokens", "cache_read_tokens", "reasoning_tokens",
     "estimated_cost", "actual_cost", "api_calls", "tool_calls",

@@ -2425,6 +2425,8 @@ def run_job(
     ``extra_prompt``: optional per-run context from ``cronjob(action='run', prompt=...)`` (#57331). Appended
     to the stored prompt for this fire only — never persisted to the job definition.
     """
+    # Per-fire presentation metadata; never carry a prior run's notice into this one.
+    job.pop("_fallback_notice_for_delivery", None)
     from gateway.session_cron import current_execution
     owner_execution = current_execution()
     if owner_execution is not None and owner_execution[2:] != (job['id'], execution_id):
@@ -2479,8 +2481,9 @@ def run_job(
         final_response = _final_response_from_result(result, job_id, job_name, AIAgent)
         if (setup.fallback_notice and final_response.strip() and not _is_cron_silence_response(final_response)
                 and _cron_failure_marker_error(final_response) is None):
-            # Pre-agent provider switch (#74349) rides with the delivered report; silence and the
-            # agent-declared failure marker keep their first-line/whole-response contract.
+            # Keep the switch in the run artifact, but let each delivery target decide
+            # whether to show the automatic pre-agent banner (WhatsApp does not).
+            job["_fallback_notice_for_delivery"] = setup.fallback_notice
             final_response = f"{setup.fallback_notice}\n\n{final_response}"
         # Keep final_response clean for delivery logic (empty = no delivery).
         logged_response = final_response if final_response else "(No response generated)"
