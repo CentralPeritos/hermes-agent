@@ -22,7 +22,7 @@ from tools.registry import no_cache_check_fn, registry, tool_error
 from hermes_cli.config import cfg_get, load_config
 from hermes_cli.kanban_db_project_link import same_dir_workspace
 from tools.kanban_tools_schemas import (
-    KANBAN_ATTACH_SCHEMA,
+    KANBAN_ARCHIVE_SCHEMA, KANBAN_UNLINK_SCHEMA, KANBAN_ATTACH_SCHEMA,
     KANBAN_ATTACH_URL_SCHEMA, KANBAN_ATTACHMENTS_SCHEMA, KANBAN_BLOCK_SCHEMA, KANBAN_COMMENT_SCHEMA,
     KANBAN_COMPLETE_SCHEMA, KANBAN_CREATE_SCHEMA, KANBAN_HEARTBEAT_SCHEMA, KANBAN_LINK_SCHEMA,
     KANBAN_LIST_DEFAULT_LIMIT, KANBAN_LIST_MAX_LIMIT, KANBAN_LIST_SCHEMA, KANBAN_REQUEST_CHANGES_SCHEMA,
@@ -1313,6 +1313,105 @@ def _handle_unblock(args: dict, **kw) -> str:
         return _ok(task_id=tid, **_fields(kb.get_task(conn, tid), ("status",)))
 
 
+# --- Orchestrator administration: archive / unlink (audited, scoped) ---
+
+# Profiles whose interactive session is the Braia orchestrator. Overridable via
+# ``kanban.admin_profiles`` in config.yaml; a dispatcher worker or a delegated
+# child never qualifies, whatever its profile (checked first).
+_ADMIN_PROFILES_DEFAULT = ("default", "guilherme")
+_ARCHIVABLE_STATUSES = frozenset({"triage", "blocked", "todo", "ready"})
+
+
+def _require_admin_orchestrator(tool_name: str) -> str:
+    """Return the acting profile or reject. Workers/delegates are fenced first."""
+    _reject_delegated_child_mutation(tool_name)
+    _require_orchestrator_tool(tool_name)
+    _check(_check_kanban_orchestrator_mode(),
+           f"{tool_name} requires a session with the kanban toolset")
+    allowed = cfg_get(load_config(), "kanban", "admin_profiles", default=None)
+    allowed = tuple(str(x) for x in allowed) if isinstance(allowed, (list, tuple)) and allowed \
+        else _ADMIN_PROFILES_DEFAULT
+    actor = _persisted_identity()
+    _check(actor in allowed,
+           f"{tool_name} is restricted to the orchestrator profiles {', '.join(allowed)}; "
+           f"current profile is {actor!r}")
+    return actor
+
+
+def _admin_snapshot(kb, conn, tid: str) -> dict[str, Any]:
+    """Pre-mutation backup of the rows a administrative action can change."""
+    row = conn.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone()
+    links = [dict(r) for r in conn.execute(
+        "SELECT parent_id, child_id FROM task_links WHERE parent_id = ? OR child_id = ?", (tid, tid))]
+    return {"task": dict(row) if row else None, "links": links}
+
+
+def _admin_record(kb, action: str, actor: str, reason: str, tid: str,
+                  before: dict[str, Any], **extra: Any) -> str:
+    """Write the JSONL audit line and the JSON backup. Returns the backup path.
+
+    Audit is append-only at ``<kanban_home>/audit/kanban-admin.jsonl`` (who, when,
+    action, card, reason); the snapshot lets the action be reverted by hand."""
+    home = kb.kanban_home()
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    bdir = home / "backups" / "kanban-admin"
+    bdir.mkdir(parents=True, exist_ok=True)
+    backup = bdir / f"{stamp}-{action}-{tid}.json"
+    backup.write_text(json.dumps(before, ensure_ascii=False, default=str, indent=1))
+    adir = home / "audit"
+    adir.mkdir(parents=True, exist_ok=True)
+    line = {"at": stamp, "action": action, "actor": actor, "task_id": tid,
+            "reason": reason, "backup": str(backup), **extra}
+    with open(adir / "kanban-admin.jsonl", "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+    return str(backup)
+
+
+@_kanban_handler("kanban_archive")
+def _handle_archive(args: dict, **kw) -> str:
+    """Archive one card natively (orchestrator only): audited, backed up, read back."""
+    actor = _require_admin_orchestrator("kanban_archive")
+    tid = str(_require_text(args, "task_id"))
+    reason = _redact(_require_text(args, "reason"))
+    with _board(args.get("board")) as (kb, conn):
+        task = _existing_task(kb, conn, tid)
+        _check(task.status in _ARCHIVABLE_STATUSES,
+               f"task {tid} cannot be archived from status {task.status}")
+        _check(not conn.execute("SELECT 1 FROM task_links WHERE parent_id = ?", (tid,)).fetchone(),
+               f"task {tid} has children; preserve dependencies")
+        before = _admin_snapshot(kb, conn, tid)
+        backup = _admin_record(kb, "archive", actor, reason, tid, before)
+        _check(kb.archive_task(conn, tid, audit={"actor": actor, "reason": reason}),
+               f"native archive failed for {tid}")
+        kb.add_comment(conn, tid, actor, f"[kanban_archive] arquivado por {actor}: {reason}")
+        _check(kb.get_task(conn, tid).status == "archived", f"readback failed for {tid}")
+        return _ok(task_id=tid, status="archived", actor=actor, backup=backup)
+
+
+@_kanban_handler("kanban_unlink")
+def _handle_unlink(args: dict, **kw) -> str:
+    """Remove one parent->child dependency edge (orchestrator only): audited, read back."""
+    actor = _require_admin_orchestrator("kanban_unlink")
+    parent_id = str(_require_text(args, "parent_id"))
+    child_id = str(_require_text(args, "child_id"))
+    reason = _redact(_require_text(args, "reason"))
+    with _board(args.get("board")) as (kb, conn):
+        child = _existing_task(kb, conn, child_id)
+        _existing_task(kb, conn, parent_id)
+        _check(child.status != "running", f"task {child_id} is running; cannot change its dependencies")
+        _check(conn.execute("SELECT 1 FROM task_links WHERE parent_id = ? AND child_id = ?",
+                            (parent_id, child_id)).fetchone(),
+               f"no link {parent_id} -> {child_id}")
+        before = _admin_snapshot(kb, conn, child_id)
+        backup = _admin_record(kb, "unlink", actor, reason, child_id, before, parent_id=parent_id)
+        _check(kb.unlink_tasks(conn, parent_id, child_id), f"native unlink failed for {parent_id} -> {child_id}")
+        kb.add_comment(conn, child_id, actor, f"[kanban_unlink] vínculo com {parent_id} removido por {actor}: {reason}")
+        _check(not conn.execute("SELECT 1 FROM task_links WHERE parent_id = ? AND child_id = ?",
+                                (parent_id, child_id)).fetchone(), f"readback failed for {child_id}")
+        return _ok(parent_id=parent_id, child_id=child_id, actor=actor, backup=backup,
+                   **_fields(kb.get_task(conn, child_id), ("status",)))
+
+
 @_kanban_handler("kanban_link")
 def _handle_link(args: dict, **kw) -> str:
     """Add a parent→child dependency edge after the fact (cycles/self-links/running
@@ -1332,8 +1431,8 @@ def _handle_link(args: dict, **kw) -> str:
 
 # --- Registration (order preserved: it is the order tools appear in the schema) ---
 
-# kanban_list / kanban_unblock route the board and are hidden from task workers.
-_ORCHESTRATOR_TOOLS = frozenset({"kanban_list", "kanban_unblock"})
+# kanban_list / kanban_unblock / kanban_archive / kanban_unlink route the board and are hidden from task workers.
+_ORCHESTRATOR_TOOLS = frozenset({"kanban_list", "kanban_unblock", "kanban_archive", "kanban_unlink"})
 _TOOLS = (
     ("kanban_show", KANBAN_SHOW_SCHEMA, _handle_show, "📋"),
     ("kanban_list", KANBAN_LIST_SCHEMA, _handle_list, "📋"),
@@ -1349,6 +1448,8 @@ _TOOLS = (
     ("kanban_attachments", KANBAN_ATTACHMENTS_SCHEMA, _handle_attachments, "📎"),
     ("kanban_create", KANBAN_CREATE_SCHEMA, _handle_create, "➕"),
     ("kanban_unblock", KANBAN_UNBLOCK_SCHEMA, _handle_unblock, "▶"),
+    ("kanban_archive", KANBAN_ARCHIVE_SCHEMA, _handle_archive, "🗃"),
+    ("kanban_unlink", KANBAN_UNLINK_SCHEMA, _handle_unlink, "✂"),
     ("kanban_link", KANBAN_LINK_SCHEMA, _handle_link, "🔗"))
 
 for _name, _sch, _handler, _emoji in _TOOLS:
