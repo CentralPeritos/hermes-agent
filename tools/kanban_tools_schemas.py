@@ -551,6 +551,33 @@ KANBAN_UNBLOCK_SCHEMA = _schema(
     ["task_id"],
 )
 
+KANBAN_ARCHIVE_SCHEMA = _schema(
+    "kanban_archive",
+    "Archive one card through the native Kanban transition. Orchestrator-only (the Braia session); "
+    "task workers and delegated children never see it. Requires an audit reason, refuses running/done "
+    "cards and cards that have children, writes an audit line and a backup snapshot, and reads back.",
+    {
+        "task_id": _prop("string", "Exact task ID to archive."),
+        "reason": _prop("string", "Evidence-backed reason (audited)."),
+        "board": _prop("string", "Optional board slug; omitted uses the current board."),
+    },
+    ["task_id", "reason"],
+)
+
+KANBAN_UNLINK_SCHEMA = _schema(
+    "kanban_unlink",
+    "Remove one parent->child dependency edge. Orchestrator-only (the Braia session); task workers "
+    "and delegated children never see it. Requires an audit reason, refuses a running child, writes "
+    "an audit line and a backup snapshot, and reads back. The child is re-gated natively.",
+    {
+        "parent_id": _prop("string", "Parent task id of the edge."),
+        "child_id": _prop("string", "Child task id of the edge."),
+        "reason": _prop("string", "Evidence-backed reason (audited)."),
+        "board": _prop("string", "Optional board slug; omitted uses the current board."),
+    },
+    ["parent_id", "child_id", "reason"],
+)
+
 KANBAN_LINK_SCHEMA = _schema(
     "kanban_link",
     (
