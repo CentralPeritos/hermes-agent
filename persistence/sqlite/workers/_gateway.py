@@ -85,7 +85,7 @@ def reserve_admission_worker(holder, *, epoch, admission_id, principal_id, profi
                      (execution_id, sid, epoch, generation, _secret_digest(claim)))
         return scope | {'epoch': epoch}
 
-    return holder._execute_write(write)
+    return holder._execute_write(write, patience_s=holder._TRANSCRIPT_WRITE_PATIENCE_S)
 
 
 def lose_admission_worker(holder, row, scope):
