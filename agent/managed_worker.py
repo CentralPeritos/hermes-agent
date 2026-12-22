@@ -569,7 +569,22 @@ def _claim_stdin_control():
     return stream
 
 
+# Above the gateway's own value, so a host that runs out of memory kills one turn (which the owner
+# records and retries) instead of the process that carries all of them.
+WORKER_OOM_SCORE_ADJ = 500
+
+
+def prefer_as_oom_victim(path='/proc/self/oom_score_adj'):
+    """Raise this process's OOM score; children inherit it. No-op where the kernel has no such file."""
+    with contextlib.suppress(OSError, ValueError):
+        with open(path, 'r+', encoding='ascii') as handle:
+            if int(handle.read()) < WORKER_OOM_SCORE_ADJ:
+                handle.seek(0)
+                handle.write(str(WORKER_OOM_SCORE_ADJ))
+
+
 def main():
+    prefer_as_oom_victim()
     channel = WorkerChannel(os.fdopen(os.dup(sys.stdout.fileno()), 'wb', buffering=0))  # windows-footgun: ok — binary frames
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     # This process's own stderr only, never the channel. The owner drains it into the profile's
